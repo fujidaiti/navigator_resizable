@@ -209,6 +209,36 @@ void main() {
       },
     );
 
+    testWidgets(
+      'When pushing a route without animation in mid-transition',
+      (tester) async {
+        final env = boilerplate(interpolationCurve: Curves.linear);
+        await tester.pumpWidget(env.testWidget);
+        env.navigatorKey.currentState!.pushNamed('b');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(env.getBox(tester).size, const Size(150, 250));
+
+        env.navigatorKey.currentState!.push(
+          ResizablePageRouteBuilder<void>(
+            transitionDuration: Duration.zero,
+            pageBuilder: (_, _, _) =>
+                const _TestRouteWidget(initialSize: Size(300, 400)),
+            transitionsBuilder: _testTransitionsBuilder,
+          ),
+        );
+        await tester.pump();
+        expect(env.getBox(tester).size, const Size(300, 400));
+
+        await tester.pumpAndSettle();
+        expect(
+          env.getBox(tester).size,
+          const Size(300, 400),
+          reason: 'The interrupted transition should not affect the size.',
+        );
+      },
+    );
+
     testWidgets('When replacing the current route', (tester) async {
       final env = boilerplate();
       await tester.pumpWidget(env.testWidget);
