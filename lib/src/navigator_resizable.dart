@@ -36,9 +36,8 @@ import 'resizable_navigator_routes.dart';
 /// is wrapped in a [ResizableNavigatorRouteContentBoundary].
 /// This is especially important during route transitions, as the
 /// [NavigatorResizable] can animate its size in sync with the transition
-/// animation only when both the current route and the next route satisfy
-/// those requirements. Otherwise, the navigator's size changes abruptly
-/// without any animation.
+/// animation only when the next route satisfies those requirements. Otherwise,
+/// the navigator's size changes abruptly without any animation.
 ///
 /// For convenience, the following built-in route and page classes are provided,
 /// all of which satisfy the requirements of [NavigatorResizable]:
@@ -243,7 +242,11 @@ class _NavigatorResizableState()
   /// it reports null.
   late final _SizeProxyAnimation _sizeInterpolation;
 
-  Route<dynamic>? _lastSettledRoute;
+  /// The size of this widget determined in the last layout.
+  ///
+  /// Every transition starts from this size, so that the size doesn't jump
+  /// when a transition starts in the middle of another one.
+  Size? _lastSize;
 
   /// The route that the most recent transition is heading to.
   Route<dynamic>? _transitionTargetRoute;
@@ -263,9 +266,6 @@ class _NavigatorResizableState()
   @override
   VoidCallback? didInstall(Route<dynamic> route) {
     void onDispose() {
-      if (route == _lastSettledRoute) {
-        _lastSettledRoute = null;
-      }
       if (route == _transitionTargetRoute) {
         _transitionTargetRoute = null;
       }
@@ -296,9 +296,7 @@ class _NavigatorResizableState()
     Animation<double> animation,
   ) {
     assert(animation.isForwardOrCompleted);
-    final initialSize =
-        _sizeInterpolation.value ??
-        ResizableNavigatorRouteContentBoundary._sizeFor(_lastSettledRoute);
+    final initialSize = _lastSize;
     _sizeInterpolation.parent = _LazySizeTween(
       start: () => ResizableNavigatorRouteContentBoundary._sizeFor(targetRoute),
       end: () => initialSize,
@@ -310,9 +308,7 @@ class _NavigatorResizableState()
     Animation<double> animation,
   ) {
     assert(animation.isForwardOrCompleted);
-    final initialSize =
-        _sizeInterpolation.value ??
-        ResizableNavigatorRouteContentBoundary._sizeFor(_lastSettledRoute);
+    final initialSize = _lastSize;
     _sizeInterpolation.parent = _LazySizeTween(
       start: () => initialSize,
       end: () => ResizableNavigatorRouteContentBoundary._sizeFor(targetRoute),
@@ -324,9 +320,7 @@ class _NavigatorResizableState()
     Animation<double> animation,
   ) {
     assert(!animation.isForwardOrCompleted);
-    final initialSize =
-        _sizeInterpolation.value ??
-        ResizableNavigatorRouteContentBoundary._sizeFor(_lastSettledRoute);
+    final initialSize = _lastSize;
 
     Size? targetRouteSize() {
       return ResizableNavigatorRouteContentBoundary._sizeFor(targetRoute);
@@ -362,15 +356,7 @@ class _NavigatorResizableState()
 
   @override
   void didEndTransition(Route<dynamic> route) {
-    if (_lastSettledRoute == null ||
-        // Ignore routes that are added but not displayed.
-        // For example, when jumping from /a to /a/b/c, this callback is called
-        // with route b before the transition animation starts, but it has no
-        // geometry information since it's not laid out.
-        ResizableNavigatorRouteContentBoundary._sizeFor(route) != null) {
-      _lastSettledRoute = route;
-      _sizeInterpolation.parent = null;
-    }
+    _sizeInterpolation.parent = null;
   }
 
   bool _isTransitionTargetRouteOffstage() {
@@ -391,6 +377,7 @@ class _NavigatorResizableState()
             child: _RenderNavigatorResizableWidget(
               sizeTransition: _sizeInterpolation,
               isTopRouteOffstage: _isTransitionTargetRouteOffstage,
+              onLayout: (size) => _lastSize = size,
               child: widget.child,
             ),
           );
@@ -412,6 +399,7 @@ class const _BypassedNavigatorConstraints({
 class const _RenderNavigatorResizableWidget({
   required final ValueListenable<Size?> sizeTransition,
   required final ValueGetter<bool> isTopRouteOffstage,
+  required final ValueSetter<Size> onLayout,
   required super.child,
 }) extends SingleChildRenderObjectWidget {
   @override
@@ -419,6 +407,7 @@ class const _RenderNavigatorResizableWidget({
     return _RenderNavigatorResizable(
       sizeTransition: sizeTransition,
       isTopRouteOffstage: isTopRouteOffstage,
+      onLayout: onLayout,
     );
   }
 }
@@ -426,6 +415,7 @@ class const _RenderNavigatorResizableWidget({
 class _RenderNavigatorResizable({
   required final ValueListenable<Size?> sizeTransition,
   required final ValueGetter<bool> isTopRouteOffstage,
+  required final ValueSetter<Size> onLayout,
 }) extends RenderAligningShiftedBox {
   this : super(alignment: Alignment.topLeft, textDirection: null) {
     sizeTransition.addListener(markNeedsLayout);
@@ -513,6 +503,7 @@ class _RenderNavigatorResizable({
     };
 
     _visibleBounds = Offset.zero & size;
+    onLayout(Size.copy(size));
     alignChild();
   }
 
