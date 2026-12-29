@@ -1,7 +1,6 @@
 /// @docImport 'package:material_ui/material_ui.dart';
 library;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/physics.dart' as physics;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
@@ -164,6 +163,100 @@ class const NavigatorResizable({
   State<NavigatorResizable> createState() => _NavigatorResizableState();
 }
 
+/// Describes how a [NavigatorResizable] is resized to fit the current route.
+///
+/// Widgets below a [NavigatorResizable] can obtain this object with
+/// [NavigatorSizeTransition.of], for example, to run their own animation in
+/// sync with the size of the navigator.
+///
+/// It notifies the listeners when the [progress] changes along with
+/// the transition animation, which is before the navigator is laid out with
+/// the new [progress]. It does not notify them when a transition starts or
+/// ends. Use a [NavigatorEventListener] to observe these events.
+class NavigatorSizeTransition._() extends ChangeNotifier {
+  /// Obtains the [NavigatorSizeTransition] of the nearest [NavigatorResizable]
+  /// that encloses the given [context], or null if there is none.
+  static NavigatorSizeTransition? of(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<_InheritedNavigatorSizeTransition>()
+      ?.transition;
+
+  Route<dynamic>? _targetRoute;
+  Size? _startSize;
+  Animation<double>? _progress;
+
+  /// Called when a transition ends, so that the [NavigatorResizable] is
+  /// laid out with the final size even if nothing changed in the navigator.
+  VoidCallback? _onEnd;
+
+  /// The size of the [NavigatorResizable] determined in the last layout, or
+  /// null if it is not laid out yet.
+  Size? get size => _size;
+  Size? _size;
+
+  /// The size that the [NavigatorResizable] will have at the end of
+  /// the transition. If no transition is running, this is the size that fits
+  /// the current route.
+  ///
+  /// This is null if the size is unknown, for example, when the route is not
+  /// laid out yet, or its content is not wrapped in
+  /// a [ResizableNavigatorRouteContentBoundary].
+  Size? get targetSize {
+    if (_progress == null && _targetRoute?.isCurrent != true) {
+      // The current route doesn't notify us of its transitions, because it
+      // doesn't have the [ObservableRouteMixin].
+      return null;
+    }
+    return ResizableNavigatorRouteContentBoundary._sizeFor(_targetRoute);
+  }
+
+  /// How far the transition has proceeded toward the [targetSize].
+  ///
+  /// This goes from 0 to 1 even when a route is popped, or popped in the middle
+  /// of a push. It goes back to 0 only when the user cancels a back gesture.
+  /// It is always 1 if no transition is running.
+  ///
+  /// The [NavigatorResizable.interpolationCurve] is already applied, except for
+  /// back gestures and pops in the middle of a push, which are always linear.
+  double get progress => _progress?.value ?? 1;
+
+  bool get _isTargetRouteOffstage => switch (_targetRoute) {
+    ModalRoute(:final offstage) => offstage,
+    _ => false,
+  };
+
+  void _start(Route<dynamic> targetRoute, Animation<double> progress) {
+    _progress?.removeListener(notifyListeners);
+    _targetRoute = targetRoute;
+    // Start from the last size, so that the size doesn't jump when
+    // a transition starts in the middle of another one.
+    _startSize = _size;
+    _progress = progress..addListener(notifyListeners);
+  }
+
+  void _end(Route<dynamic> route) {
+    _progress?.removeListener(notifyListeners);
+    _targetRoute = route;
+    _startSize = null;
+    _progress = null;
+    _onEnd?.call();
+  }
+
+  @override
+  void dispose() {
+    _progress?.removeListener(notifyListeners);
+    super.dispose();
+  }
+}
+
+class const _InheritedNavigatorSizeTransition({
+  required final NavigatorSizeTransition transition,
+  required super.child,
+}) extends InheritedWidget {
+  @override
+  bool updateShouldNotify(_InheritedNavigatorSizeTransition oldWidget) =>
+      transition != oldWidget.transition;
+}
+
 /// Architecture Overview
 ///
 /// The [Navigator] has a less well-known nature: when it is given an unbounded
@@ -237,37 +330,19 @@ class const NavigatorResizable({
 class _NavigatorResizableState()
     extends State<NavigatorResizable>
     with NavigatorEventListener {
-  /// Represents an interpolated size of the navigator during a transition.
-  /// The value is available only when the transition is running; otherwise
-  /// it reports null.
-  late final _SizeProxyAnimation _sizeInterpolation;
-
-  /// The size of this widget determined in the last layout.
-  ///
-  /// Every transition starts from this size, so that the size doesn't jump
-  /// when a transition starts in the middle of another one.
-  Size? _lastSize;
-
-  /// The route that the most recent transition is heading to.
-  Route<dynamic>? _transitionTargetRoute;
-
-  @override
-  void initState() {
-    super.initState();
-    _sizeInterpolation = _SizeProxyAnimation();
-  }
+  final _transition = NavigatorSizeTransition._();
 
   @override
   void dispose() {
-    _sizeInterpolation.dispose();
+    _transition.dispose();
     super.dispose();
   }
 
   @override
   VoidCallback? didInstall(Route<dynamic> route) {
     void onDispose() {
-      if (route == _transitionTargetRoute) {
-        _transitionTargetRoute = null;
+      if (route == _transition._targetRoute) {
+        _transition._targetRoute = null;
       }
     }
 
@@ -280,108 +355,47 @@ class _NavigatorResizableState()
     Animation<double> animation, {
     bool isUserGestureInProgress = false,
   }) {
-    _transitionTargetRoute = targetRoute;
+    final curve = CurveTween(curve: widget.interpolationCurve);
+    final initialValue = animation.value;
+    final Animation<double> progress;
     if (isUserGestureInProgress) {
-      _startUserGestureTransition(targetRoute, animation);
-    } else if (animation.status == AnimationStatus.forward) {
-      _startPushTransition(targetRoute, animation);
-    } else {
-      assert(animation.status == AnimationStatus.reverse);
-      _startPopTransition(targetRoute, animation);
-    }
-  }
-
-  void _startUserGestureTransition(
-    Route<dynamic> targetRoute,
-    Animation<double> animation,
-  ) {
-    assert(animation.isForwardOrCompleted);
-    final initialSize = _lastSize;
-    _sizeInterpolation.parent = _LazySizeTween(
-      start: () => ResizableNavigatorRouteContentBoundary._sizeFor(targetRoute),
-      end: () => initialSize,
-    ).animate(animation);
-  }
-
-  void _startPushTransition(
-    Route<dynamic> targetRoute,
-    Animation<double> animation,
-  ) {
-    assert(animation.isForwardOrCompleted);
-    final initialSize = _lastSize;
-    _sizeInterpolation.parent = _LazySizeTween(
-      start: () => initialSize,
-      end: () => ResizableNavigatorRouteContentBoundary._sizeFor(targetRoute),
-    ).chain(CurveTween(curve: widget.interpolationCurve)).animate(animation);
-  }
-
-  void _startPopTransition(
-    Route<dynamic> targetRoute,
-    Animation<double> animation,
-  ) {
-    assert(!animation.isForwardOrCompleted);
-    final initialSize = _lastSize;
-
-    Size? targetRouteSize() {
-      return ResizableNavigatorRouteContentBoundary._sizeFor(targetRoute);
-    }
-
-    if (animation.value == 1) {
-      _sizeInterpolation.parent = _LazySizeTween(
-        start: targetRouteSize,
-        end: () => initialSize,
-      ).chain(CurveTween(curve: widget.interpolationCurve)).animate(animation);
+      progress = animation.drive(Tween(begin: 1.0, end: 0.0));
+    } else if (animation.isForwardOrCompleted) {
+      progress = animation.drive(curve);
+    } else if (initialValue == 1) {
+      progress = animation.drive(curve).drive(Tween(begin: 1.0, end: 0.0));
     } else {
       // In this case, a pop transition has started in the middle of another
       // transition. This can happen, for example, when a route is popped
-      // immediately after being pushed.
-      //
-      // To avoid layout shifts, we start a linear size transition from
-      // a synthetic start size to the target size, where the synthetic start
-      // size is calculated by _lerpEndSize. This transition is such that the
-      // size equals the initialSize when animation.value is
-      // initialAnimationProgress, and it eventually reaches the target size
-      // when animation.value is 1.
-      final initialAnimationProgress = animation.value;
-      _sizeInterpolation.parent = _LazySizeTween(
-        start: targetRouteSize,
-        end: () => _lerpEndSize(
-          targetRouteSize()!,
-          initialSize!,
-          initialAnimationProgress,
-        ),
-      ).animate(animation);
+      // immediately after being pushed. The animation runs from initialValue
+      // to 0, so we map that range linearly to the range from 0 to 1.
+      progress = animation.drive(
+        Tween(begin: 1.0, end: 1 - 1 / initialValue),
+      );
     }
+    _transition._start(targetRoute, progress);
   }
 
   @override
-  void didEndTransition(Route<dynamic> route) {
-    _sizeInterpolation.parent = null;
-  }
-
-  bool _isTransitionTargetRouteOffstage() {
-    return switch (_transitionTargetRoute) {
-      ModalRoute(:final offstage) => offstage,
-      _ => false,
-    };
-  }
+  void didEndTransition(Route<dynamic> route) => _transition._end(route);
 
   @override
   Widget build(BuildContext context) {
     return NavigatorEventObserver(
       listeners: [this],
-      child: LayoutBuilder(
-        builder: (_, constraints) {
-          return _BypassedNavigatorConstraints(
-            value: constraints,
-            child: _RenderNavigatorResizableWidget(
-              sizeTransition: _sizeInterpolation,
-              isTopRouteOffstage: _isTransitionTargetRouteOffstage,
-              onLayout: (size) => _lastSize = size,
-              child: widget.child,
-            ),
-          );
-        },
+      child: _InheritedNavigatorSizeTransition(
+        transition: _transition,
+        child: LayoutBuilder(
+          builder: (_, constraints) {
+            return _BypassedNavigatorConstraints(
+              value: constraints,
+              child: _RenderNavigatorResizableWidget(
+                sizeTransition: _transition,
+                child: widget.child,
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -397,35 +411,29 @@ class const _BypassedNavigatorConstraints({
 }
 
 class const _RenderNavigatorResizableWidget({
-  required final ValueListenable<Size?> sizeTransition,
-  required final ValueGetter<bool> isTopRouteOffstage,
-  required final ValueSetter<Size> onLayout,
+  required final NavigatorSizeTransition sizeTransition,
   required super.child,
 }) extends SingleChildRenderObjectWidget {
   @override
   RenderObject createRenderObject(BuildContext context) {
-    return _RenderNavigatorResizable(
-      sizeTransition: sizeTransition,
-      isTopRouteOffstage: isTopRouteOffstage,
-      onLayout: onLayout,
-    );
+    return _RenderNavigatorResizable(sizeTransition: sizeTransition);
   }
 }
 
 class _RenderNavigatorResizable({
-  required final ValueListenable<Size?> sizeTransition,
-  required final ValueGetter<bool> isTopRouteOffstage,
-  required final ValueSetter<Size> onLayout,
+  required final NavigatorSizeTransition sizeTransition,
 }) extends RenderAligningShiftedBox {
   this : super(alignment: Alignment.topLeft, textDirection: null) {
-    sizeTransition.addListener(markNeedsLayout);
+    sizeTransition
+      ..addListener(markNeedsLayout)
+      .._onEnd = markNeedsLayout;
   }
 
   /// The visible area of the descendant Navigator.
   ///
   /// Used in [paint] and [hitTest].
-  /// The size of this rect should be kept in sync with the value of
-  /// [sizeTransition] and the offset should be always [Offset.zero].
+  /// The size of this rect should be kept in sync with the [size] and
+  /// the offset should be always [Offset.zero].
   late Rect _visibleBounds;
 
   @override
@@ -433,21 +441,28 @@ class _RenderNavigatorResizable({
 
   @override
   void dispose() {
-    sizeTransition.removeListener(markNeedsLayout);
+    sizeTransition
+      ..removeListener(markNeedsLayout)
+      .._onEnd = null;
     super.dispose();
   }
 
   @override
   Size computeDryLayout(covariant BoxConstraints constraints) {
-    return switch (sizeTransition.value) {
-      null => child!.getDryLayout(
-        const BoxConstraints(
-          maxHeight: double.infinity,
-          maxWidth: double.infinity,
-        ),
-      ),
-      final size => constraints.constrain(size),
-    };
+    final navigatorSize = child!.getDryLayout(const BoxConstraints());
+    return constraints.constrain(_interpolateSize(navigatorSize));
+  }
+
+  Size _interpolateSize(Size navigatorSize) {
+    final startSize = sizeTransition._startSize;
+    final targetSize = sizeTransition.targetSize;
+    if (targetSize == null) {
+      return navigatorSize;
+    } else if (startSize == null) {
+      return targetSize;
+    } else {
+      return Size.lerp(startSize, targetSize, sizeTransition.progress)!;
+    }
   }
 
   @override
@@ -491,19 +506,17 @@ class _RenderNavigatorResizable({
       //
       // The constraint is intentionally not tight, so that the layout of
       // this render object is updated when the route goes back onstage.
-      RenderBox(hasSize: true, :final size) when isTopRouteOffstage() =>
+      RenderBox(hasSize: true, :final size)
+          when sizeTransition._isTargetRouteOffstage =>
         BoxConstraints(minWidth: size.width, minHeight: size.height),
       _ => const BoxConstraints(),
     };
     child.layout(childConstraints, parentUsesSize: true);
 
-    size = switch (sizeTransition.value) {
-      null => constraints.constrain(Size.copy(child.size)),
-      final s => constraints.constrain(s),
-    };
+    size = constraints.constrain(_interpolateSize(Size.copy(child.size)));
 
     _visibleBounds = Offset.zero & size;
-    onLayout(Size.copy(size));
+    sizeTransition._size = Size.copy(size);
     alignChild();
   }
 
@@ -621,55 +634,6 @@ class _RenderRouteContentBoundary({
     // route's size, which may differ from the child's size laid out above.
     size = constraints.constrain(child.size);
   }
-}
-
-class _SizeProxyAnimation()
-    extends ChangeNotifier
-    implements ValueListenable<Size?> {
-  Animation<Size?>? get parent => _parent;
-  Animation<Size?>? _parent;
-  set parent(Animation<Size?>? animation) {
-    _parent?.removeListener(notifyListeners);
-    _parent = animation?..addListener(notifyListeners);
-  }
-
-  @override
-  Size? get value => parent?.value;
-
-  @override
-  void dispose() {
-    _parent?.removeListener(notifyListeners);
-    _parent = null;
-    super.dispose();
-  }
-}
-
-class _LazySizeTween({
-  required final ValueGetter<Size?> start,
-  required final ValueGetter<Size?> end,
-}) extends Animatable<Size?> {
-  @override
-  Size? transform(double t) {
-    final start = this.start();
-    if (start?.isFinite != true) {
-      return null;
-    }
-    final end = this.end();
-    if (end?.isFinite != true) {
-      return null;
-    }
-    return Size.lerp(start, end, t);
-  }
-}
-
-/// Returns `se` that satisfies the equation `st = (1 - t) * se + t * ss`,
-/// where [ss] is the start size and [st] is the interpolated size at time [t].
-Size _lerpEndSize(Size ss, Size st, double t) {
-  assert(0 < t && t <= 1);
-  return Size(
-    (st.width - (1 - t) * ss.width) / t,
-    (st.height - (1 - t) * ss.height) / t,
-  );
 }
 
 extension on Size {

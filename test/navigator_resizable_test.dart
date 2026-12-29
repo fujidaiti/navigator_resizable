@@ -239,6 +239,80 @@ void main() {
       },
     );
 
+    testWidgets(
+      'When opening and closing a route without animation during a pop',
+      (tester) async {
+        final env = boilerplate(interpolationCurve: Curves.linear);
+        await tester.pumpWidget(env.testWidget);
+        env.navigatorKey.currentState!.pushNamed('b');
+        await tester.pumpAndSettle();
+        env.navigatorKey.currentState!.pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(env.getBox(tester).size, const Size(180, 280));
+
+        env.navigatorKey.currentState!.push(
+          ResizablePageRouteBuilder<void>(
+            transitionDuration: Duration.zero,
+            reverseTransitionDuration: Duration.zero,
+            pageBuilder: (_, _, _) =>
+                const _TestRouteWidget(initialSize: Size(300, 400)),
+            transitionsBuilder: _testTransitionsBuilder,
+          ),
+        );
+        await tester.pump();
+        expect(env.getBox(tester).size, const Size(300, 400));
+
+        env.navigatorKey.currentState!.pop();
+        await tester.pump();
+        expect(
+          env.getBox(tester).size,
+          const Size(100, 200),
+          reason:
+              'The size should fit the current route even if the exit '
+              'transition of b is still running.',
+        );
+      },
+    );
+
+    testWidgets(
+      'When pushing and popping a route in the same frame in mid-transition',
+      (tester) async {
+        final env = boilerplate(interpolationCurve: Curves.linear);
+        await tester.pumpWidget(env.testWidget);
+        env.navigatorKey.currentState!.pushNamed('b');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(env.getBox(tester).size, const Size(150, 250));
+
+        env.navigatorKey.currentState!.pushNamed('c');
+        env.navigatorKey.currentState!.pop();
+        await tester.pump();
+        expect(env.getBox(tester).size, const Size(200, 300));
+      },
+    );
+
+    testWidgets(
+      'When pushing a route without ObservableRouteMixin',
+      (tester) async {
+        final env = boilerplate();
+        await tester.pumpWidget(env.testWidget);
+        env.navigatorKey.currentState!.push(
+          PageRouteBuilder<void>(
+            transitionDuration: const Duration(milliseconds: 300),
+            pageBuilder: (_, _, _) =>
+                const _TestRouteWidget(initialSize: Size(200, 300)),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(env.getBox(tester).size, const Size(200, 300));
+
+        env.navigatorKey.currentState!.pop();
+        await tester.pumpAndSettle();
+        expect(env.getBox(tester).size, const Size(100, 200));
+      },
+    );
+
     testWidgets('When replacing the current route', (tester) async {
       final env = boilerplate();
       await tester.pumpWidget(env.testWidget);
@@ -302,6 +376,147 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(env.getBox(tester).size, const Size(150, 250));
+    });
+  });
+
+  group('NavigatorSizeTransition', () {
+    ({
+      GlobalKey<NavigatorState> navigatorKey,
+      NavigatorSizeTransition Function() getTransition,
+      Widget testWidget,
+    })
+    boilerplate() {
+      final navigatorKey = GlobalKey<NavigatorState>();
+      final routes = {
+        'a': const Size(100, 200),
+        'b': const Size(200, 300),
+      };
+      final testWidget = MaterialApp(
+        home: Center(
+          child: NavigatorResizable(
+            interpolationCurve: Curves.easeIn,
+            child: Navigator(
+              key: navigatorKey,
+              initialRoute: 'a',
+              onGenerateRoute: (settings) => ResizablePageRouteBuilder(
+                settings: settings,
+                transitionDuration: const Duration(milliseconds: 300),
+                pageBuilder: (_, _, _) =>
+                    _TestRouteWidget(initialSize: routes[settings.name]!),
+                transitionsBuilder: _testTransitionsBuilder,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      return (
+        navigatorKey: navigatorKey,
+        getTransition: () =>
+            NavigatorSizeTransition.of(navigatorKey.currentContext!)!,
+        testWidget: testWidget,
+      );
+    }
+
+    testWidgets('When no transition is running', (tester) async {
+      final env = boilerplate();
+      await tester.pumpWidget(env.testWidget);
+      expect(env.getTransition().progress, 1);
+      expect(env.getTransition().size, const Size(100, 200));
+      expect(env.getTransition().targetSize, const Size(100, 200));
+    });
+
+    testWidgets('When pushing a route', (tester) async {
+      final env = boilerplate();
+      await tester.pumpWidget(env.testWidget);
+      env.navigatorKey.currentState!.pushNamed('b');
+      expect(env.getTransition().progress, 0);
+      expect(env.getTransition().targetSize, isNull);
+
+      await tester.pump();
+      expect(env.getTransition().progress, 0);
+      expect(env.getTransition().size, const Size(100, 200));
+      expect(env.getTransition().targetSize, const Size(200, 300));
+
+      await tester.pump(const Duration(milliseconds: 150));
+      final progress = Curves.easeIn.transform(0.5);
+      expect(env.getTransition().progress, progress);
+      expect(
+        env.getTransition().size,
+        Size.lerp(const Size(100, 200), const Size(200, 300), progress),
+      );
+      expect(env.getTransition().targetSize, const Size(200, 300));
+
+      await tester.pumpAndSettle();
+      expect(env.getTransition().progress, 1);
+      expect(env.getTransition().size, const Size(200, 300));
+      expect(env.getTransition().targetSize, const Size(200, 300));
+    });
+
+    testWidgets('When popping a route', (tester) async {
+      final env = boilerplate();
+      await tester.pumpWidget(env.testWidget);
+      env.navigatorKey.currentState!.pushNamed('b');
+      await tester.pumpAndSettle();
+
+      env.navigatorKey.currentState!.pop();
+      await tester.pump();
+      expect(env.getTransition().progress, 0);
+      expect(env.getTransition().size, const Size(200, 300));
+      expect(env.getTransition().targetSize, const Size(100, 200));
+
+      await tester.pump(const Duration(milliseconds: 150));
+      final progress = 1 - Curves.easeIn.transform(0.5);
+      expect(env.getTransition().progress, progress);
+      expect(
+        env.getTransition().size,
+        Size.lerp(const Size(200, 300), const Size(100, 200), progress),
+      );
+
+      await tester.pumpAndSettle();
+      expect(env.getTransition().progress, 1);
+      expect(env.getTransition().size, const Size(100, 200));
+      expect(env.getTransition().targetSize, const Size(100, 200));
+    });
+
+    testWidgets('When popping a route in the middle of a push', (tester) async {
+      final env = boilerplate();
+      await tester.pumpWidget(env.testWidget);
+      env.navigatorKey.currentState!.pushNamed('b');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      final sizeBeforePop = env.getTransition().size;
+
+      env.navigatorKey.currentState!.pop();
+      await tester.pump();
+      expect(env.getTransition().progress, 0);
+      expect(env.getTransition().size, sizeBeforePop);
+      expect(env.getTransition().targetSize, const Size(100, 200));
+
+      await tester.pump(const Duration(milliseconds: 75));
+      expect(env.getTransition().progress, moreOrLessEquals(0.5));
+
+      await tester.pumpAndSettle();
+      expect(env.getTransition().progress, 1);
+      expect(env.getTransition().size, const Size(100, 200));
+    });
+
+    testWidgets('Notifies the listeners of the progress', (tester) async {
+      final env = boilerplate();
+      await tester.pumpWidget(env.testWidget);
+      final progressHistory = <double>[];
+      env.getTransition().addListener(() {
+        progressHistory.add(env.getTransition().progress);
+      });
+
+      env.navigatorKey.currentState!.pushNamed('b');
+      await tester.pump();
+      progressHistory.clear();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(progressHistory, [Curves.easeIn.transform(0.5)]);
+
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(progressHistory, [Curves.easeIn.transform(0.5), 1]);
     });
   });
 
@@ -430,6 +645,39 @@ void main() {
         await tester.pumpAndSettle();
         expect(env.navigatorKey.currentState!.userGestureInProgress, isFalse);
         expect(env.getBox(tester).size, const Size(200, 300));
+      },
+    );
+
+    testWidgets(
+      'NavigatorSizeTransition follows iOS swipe back gesture',
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      (tester) async {
+        final env = boilerplate();
+        await tester.pumpWidget(env.testWidget);
+        env.navigatorKey.currentState!.pushNamed('b');
+        await tester.pumpAndSettle();
+        final transition = NavigatorSizeTransition.of(
+          env.navigatorKey.currentContext!,
+        )!;
+
+        final gesture = await tester.startGesture(const Offset(300, 300));
+        await gesture.moveBy(const Offset(20, 0));
+        await tester.pump();
+        expect(transition.progress, moreOrLessEquals(0.1));
+        expect(transition.targetSize, const Size(100, 200));
+
+        await gesture.moveBy(const Offset(20, 0));
+        await tester.pump();
+        expect(transition.progress, moreOrLessEquals(0.2));
+
+        // Cancel the gesture.
+        await gesture.moveBy(const Offset(-20, 0));
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(env.navigatorKey.currentState!.currentRoute.settings.name, 'b');
+        expect(transition.progress, 1);
+        expect(transition.size, const Size(200, 300));
+        expect(transition.targetSize, const Size(200, 300));
       },
     );
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.1.0
+
+- Add `NavigatorSizeTransition`, which tells the current size, the final size, and the progress of a size transition to the widgets below `NavigatorResizable`
+- Fix: `NavigatorResizable` temporarily has the wrong size when a route is opened and closed immediately during another transition
+
 ## 4.0.2
 
 - Fix: `NavigatorResizable` keeps the wrong size when a route is pushed without animation during another transition (#81)
